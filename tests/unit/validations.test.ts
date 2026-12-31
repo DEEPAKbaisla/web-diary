@@ -10,6 +10,7 @@ import {
   toDateOnly,
   tripCreateSchema,
   tripUpdateSchema,
+  tripsQuerySchema,
 } from "@/lib/validations";
 
 const validTrip = {
@@ -398,5 +399,63 @@ describe("loginSchema", () => {
 
   it("rejects a missing password", () => {
     expect(loginSchema.safeParse({ email: "owner@example.com", password: "" }).success).toBe(false);
+  });
+});
+
+describe("tripsQuerySchema", () => {
+  it("accepts a plain month with no pagination", () => {
+    const result = tripsQuerySchema.safeParse({ month: "2026-10" });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.cursor).toBeUndefined();
+      expect(result.data.limit).toBeUndefined();
+    }
+  });
+
+  it("accepts a month page with a cursor and a limit", () => {
+    // Query parameters arrive as strings, so the limit is coerced.
+    const result = tripsQuerySchema.safeParse({
+      month: "2026-10",
+      cursor: "2026-10-03",
+      limit: "5",
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.cursor).toBe("2026-10-03");
+      expect(result.data.limit).toBe(5);
+    }
+  });
+
+  it("rejects a cursor or limit on a single-date request", () => {
+    expect(
+      tripsQuerySchema.safeParse({ date: "2026-10-20", cursor: "2026-10-19" })
+        .success,
+    ).toBe(false);
+    expect(
+      tripsQuerySchema.safeParse({ date: "2026-10-20", limit: "5" }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a limit outside 1 and 30", () => {
+    expect(
+      tripsQuerySchema.safeParse({ month: "2026-10", limit: "0" }).success,
+    ).toBe(false);
+    expect(
+      tripsQuerySchema.safeParse({ month: "2026-10", limit: "31" }).success,
+    ).toBe(false);
+    expect(
+      tripsQuerySchema.safeParse({ month: "2026-10", limit: "abc" }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a cursor that is not a real date", () => {
+    expect(
+      tripsQuerySchema.safeParse({ month: "2026-10", cursor: "2026-10-99" })
+        .success,
+    ).toBe(false);
+    expect(
+      tripsQuerySchema.safeParse({ month: "2026-10", cursor: "october" })
+        .success,
+    ).toBe(false);
   });
 });

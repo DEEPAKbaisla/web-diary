@@ -182,6 +182,92 @@ test.describe("monthly report", () => {
     ).toBeVisible();
   });
 
+  test("loads the rest of the month when the bottom is reached", async ({
+    page,
+  }) => {
+    const month = currentMonth();
+
+    // Eleven days: the first page holds ten, so one day is left to load.
+    for (let day = 1; day <= 11; day += 1) {
+      await createTrip(page, {
+        tripDate: dayOf(month, day),
+        fromLocation: `Scroll ${day}`,
+        toLocation: "To",
+        fare: 100,
+        customerName: "Scroll Test",
+        customerPhone: "9876543210",
+      });
+    }
+
+    await page.goto("/trips/monthly");
+    await settle(page);
+
+    // The newest ten days are on the first page, the oldest one is not.
+    await expect(
+      page.getByRole("link", { name: formatDay(dayOf(month, 11)) }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: formatDay(dayOf(month, 1)) }),
+    ).toHaveCount(0);
+
+    // The headline total already covers the whole month before any scrolling.
+    const apiBody = await (
+      await page.request.get(`/api/trips?month=${month}`)
+    ).json();
+    expect(apiBody.data.days).toHaveLength(10);
+    expect(apiBody.data.hasMore).toBe(true);
+    await expect(page.getByText(/Total kiraya:/)).toContainText(
+      `₹${apiBody.data.totalFare.toLocaleString("en-IN")}`,
+    );
+
+    // Reaching the bottom fetches and appends the remaining day.
+    await page.mouse.wheel(0, 4000);
+    await expect(
+      page.getByRole("link", { name: formatDay(dayOf(month, 1)) }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Aur trips load karein" }),
+    ).toHaveCount(0);
+  });
+
+  test("offers a load-more button for the days below the fold", async ({
+    page,
+  }) => {
+    const month = currentMonth();
+
+    for (let day = 1; day <= 11; day += 1) {
+      await createTrip(page, {
+        tripDate: dayOf(month, day),
+        fromLocation: `Button ${day}`,
+        toLocation: "To",
+        fare: 100,
+        customerName: "Button Test",
+        customerPhone: "9876543210",
+      });
+    }
+
+    await page.goto("/trips/monthly");
+    await settle(page);
+
+    await expect(
+      page.getByRole("button", { name: "Aur trips load karein" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: formatDay(dayOf(month, 1)) }),
+    ).toHaveCount(0);
+
+    // Clicking loads the next page without needing a scroll first.
+    await page
+      .getByRole("button", { name: "Aur trips load karein" })
+      .dispatchEvent("click");
+    await expect(
+      page.getByRole("link", { name: formatDay(dayOf(month, 1)) }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Aur trips load karein" }),
+    ).toHaveCount(0);
+  });
+
   test("shows the kharch of a trip and the bachat of the month", async ({
     page,
   }) => {

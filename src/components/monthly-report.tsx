@@ -21,15 +21,33 @@ export function MonthlyReport() {
   const [month, setMonth] = useState<string>(() => currentMonth());
   const [data, setData] = useState<MonthlyResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  /** True while the next page of days is being fetched. */
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Set when a scroll-triggered page fetch failed; stops the auto-retry. */
+  const [moreError, setMoreError] = useState<string | null>(null);
 
   // Guards against a slow earlier response overwriting a newer one when the
   // driver clicks the arrows quickly.
   const latestRequest = useRef(0);
 
+  // The scroll observer has to read the current month and cursor without
+  // being torn down on every render, so they live in refs too. `goToMonth`
+  // clears the cursor synchronously so an in-flight scroll can never append
+  // one month's days onto another's.
+  const monthRef = useRef(month);
+  const cursorRef = useRef<string | null>(null);
+  // A simple busy flag: it blocks a second page fetch even before React has
+  // re-rendered with `loadingMore`.
+  const busyRef = useRef(false);
+  const loadMoreRef = useRef<() => Promise<void>>(async () => {});
+
   const load = useCallback(async (selected: string) => {
     const requestId = ++latestRequest.current;
+    cursorRef.current = null;
     setLoading(true);
+    setLoadingMore(false);
+    setMoreError(null);
     setError(null);
     try {
       const response = await fetch(
@@ -43,10 +61,13 @@ export function MonthlyReport() {
           json?.error?.message ?? "Report load nahi ho payi.",
         );
       }
-      setData(json.data as MonthlyResponse);
+      const page = json.data as MonthlyResponse;
+      setData(page);
+      cursorRef.current = page.nextCursor;
     } catch (err) {
       if (requestId !== latestRequest.current) return;
       setData(null);
+      cursorRef.current = null;
       setError(
         err instanceof Error ? err.message : "Report load nahi ho payi.",
       );
@@ -57,15 +78,107 @@ export function MonthlyReport() {
     }
   }, []);
 
+  /**
+   * Fetches the days after the ones already shown and appends them.
+   *
+   * Called by both the scroll observer and the fallback button. The request
+   * carries the `latestRequest` generation it started in, so a month switch
+   * halfway through drops the response instead of mixing months.
+   */
+  async function loadMore() {
+    const cursor = cursorRef.current;
+    const selected = monthRef.current;
+    if (!cursor || busyRef.current) return;
+
+    busyRef.current = true;
+    const requestId = latestRequest.current;
+    setMoreError(null);
+    setLoadingMore(true);
+    try {
+      const response = await fetch(
+        `/api/trips?month=${encodeURIComponent(selected)}&cursor=${encodeURIComponent(cursor)}`,
+        { credentials: "include" },
+      );
+      const json = await response.json();
+      if (requestId !== latestRequest.current) return;
+      if (!response.ok) {
+        throw new Error(
+          json?.error?.message ?? "Aur trips load nahi ho payi.",
+        );
+      }
+      const page = json.data as MonthlyResponse;
+      cursorRef.current = page.nextCursor;
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              days: [...prev.days, ...page.days],
+              nextCursor: page.nextCursor,
+              hasMore: page.hasMore,
+            }
+          : prev,
+      );
+    } catch (err) {
+      if (requestId !== latestRequest.current) return;
+      setMoreError(
+        err instanceof Error ? err.message : "Aur trips load nahi ho payi.",
+      );
+    } finally {
+      busyRef.current = false;
+      if (requestId === latestRequest.current) {
+        setLoadingMore(false);
+      }
+    }
+  }
+
+  // Keep the latest `loadMore` (a fresh closure over the current month) in a
+  // ref so the observer below never calls a stale one.
+  useEffect(() => {
+    loadMoreRef.current = loadMore;
+  });
+
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  // Loads the next page automatically as the bottom of the list comes into
+  // view. It stays unmounted while a page is already on its way, after a
+  // failure (the button below takes over), and during a month switch.
+  useEffect(() => {
+    const node = sentinelRef.current;
+    if (!node || loading || loadingMore || moreError || !data?.hasMore) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreRef.current();
+        }
+      },
+      { rootMargin: "200px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [loading, loadingMore, moreError, data?.hasMore]);
+
   const initialMonth = useRef(month);
 
+  // Strict Mode runs mount effects twice in dev to surface effect bugs.
+  // The ref survives that simulated unmount, so the second run is skipped
+  // and the month is fetched exactly once. A real navigation back to this
+  // page creates a fresh instance with a fresh ref, so it still reloads.
+  const didInitRef = useRef(false);
+
   useEffect(() => {
+    if (didInitRef.current) return;
+    didInitRef.current = true;
     void load(initialMonth.current);
   }, [load]);
 
   // Month changes are driven from the arrow buttons rather than from an
   // effect, so the list reloads exactly once per click.
   function goToMonth(next: string) {
+    monthRef.current = next;
+    cursorRef.current = null;
     setMonth(next);
     void load(next);
   }
@@ -179,6 +292,28 @@ export function MonthlyReport() {
                 </ul>
               </section>
             ))}
+          </div>
+        ) : null}
+
+        {data?.hasMore ? (
+          <div ref={sentinelRef} className="flex flex-col items-center gap-3">
+            {moreError ? (
+              <p
+                role="alert"
+                className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-destructive"
+              >
+                {moreError}
+              </p>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void loadMore()}
+              disabled={loading || loadingMore}
+            >
+              {loadingMore ? <Spinner className="size-4" /> : null}
+              {moreError ? "Dobara try karein" : "Aur trips load karein"}
+            </Button>
           </div>
         ) : null}
       </div>

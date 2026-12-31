@@ -23,6 +23,7 @@ vi.mock("@/lib/prisma", () => ({
       create: vi.fn().mockRejectedValue(new Error(DB_ERROR)),
       findMany: vi.fn().mockRejectedValue(new Error(DB_ERROR)),
       aggregate: vi.fn().mockRejectedValue(new Error(DB_ERROR)),
+      groupBy: vi.fn().mockRejectedValue(new Error(DB_ERROR)),
     },
     $disconnect: vi.fn(),
   },

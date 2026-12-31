@@ -39,6 +39,11 @@ export type TripDayGroup = {
 /** Response of `GET /api/trips?month=YYYY-MM`. */
 export type MonthlyResponse = {
   period: string;
+  /**
+   * Trips, fare and kharch of the **whole** month — not of the page being
+   * sent, so the headline totals stay correct however far the driver has
+   * scrolled.
+   */
   count: number;
   totalFare: number;
   /**
@@ -47,5 +52,13 @@ export type MonthlyResponse = {
    * The bachat shown in the monthly report is `totalFare - totalKharch`.
    */
   totalKharch: number;
+  /** One page of days, newest first. Each day is always sent whole. */
   days: TripDayGroup[];
+  /**
+   * Pass back as `cursor` to fetch the days after this page, or `null` when
+   * the month is fully loaded.
+   */
+  nextCursor: string | null;
+  /** Whether more days of this month exist below the ones sent. */
+  hasMore: boolean;
 };

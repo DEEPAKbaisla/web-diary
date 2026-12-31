@@ -259,6 +259,188 @@ describe("GET /api/trips?month= - results", () => {
   });
 });
 
+describe("GET /api/trips?month= - pagination", () => {
+  /** One trip on each of the month's first `count` days. */
+  async function seedMonthDays(count: number) {
+    await seedTrips(
+      Array.from({ length: count }, (_, index) => {
+        const day = String(index + 1).padStart(2, "0");
+        return {
+          id: `t-${day}`,
+          date: `2026-10-${day}`,
+          fare: 100,
+          createdAt: `2026-10-${day}T09:00:00.000Z`,
+        };
+      }),
+    );
+  }
+
+  function datesOf(body: { data: { days: { date: string }[] } }) {
+    return body.data.days.map((day) => day.date);
+  }
+
+  it("returns the first 10 days by default and points at the next page", async () => {
+    await seedMonthDays(12);
+
+    const body = await (await GET(request("?month=2026-10"))).json();
+
+    // Newest first, ten days at a time.
+    expect(datesOf(body)).toEqual([
+      "2026-10-12",
+      "2026-10-11",
+      "2026-10-10",
+      "2026-10-09",
+      "2026-10-08",
+      "2026-10-07",
+      "2026-10-06",
+      "2026-10-05",
+      "2026-10-04",
+      "2026-10-03",
+    ]);
+    expect(body.data.hasMore).toBe(true);
+    expect(body.data.nextCursor).toBe("2026-10-03");
+
+    // The headline totals still cover the whole month, not just the page.
+    expect(body.data.count).toBe(12);
+    expect(body.data.totalFare).toBe(1200);
+  });
+
+  it("serves the days after the cursor without repeating any", async () => {
+    await seedMonthDays(12);
+
+    const body = await (
+      await GET(request("?month=2026-10&cursor=2026-10-03"))
+    ).json();
+
+    expect(datesOf(body)).toEqual(["2026-10-02", "2026-10-01"]);
+    expect(body.data.hasMore).toBe(false);
+    expect(body.data.nextCursor).toBeNull();
+
+    // Totals do not shrink as pages are fetched.
+    expect(body.data.count).toBe(12);
+    expect(body.data.totalFare).toBe(1200);
+  });
+
+  it("honours an explicit limit and never splits a day across pages", async () => {
+    await seedTrips([
+      {
+        id: "t-1",
+        date: "2026-10-12",
+        fare: 10,
+        createdAt: "2026-10-12T08:00:00.000Z",
+      },
+      {
+        id: "t-2",
+        date: "2026-10-12",
+        fare: 20,
+        createdAt: "2026-10-12T09:00:00.000Z",
+      },
+      {
+        id: "t-3",
+        date: "2026-10-12",
+        fare: 30,
+        createdAt: "2026-10-12T10:00:00.000Z",
+      },
+      {
+        id: "t-4",
+        date: "2026-10-10",
+        fare: 40,
+        createdAt: "2026-10-10T09:00:00.000Z",
+      },
+    ]);
+
+    const body = await (
+      await GET(request("?month=2026-10&limit=1"))
+    ).json();
+
+    // One day per page, but that day arrives with all three of its trips.
+    expect(datesOf(body)).toEqual(["2026-10-12"]);
+    expect(body.data.days[0].trips).toHaveLength(3);
+    expect(body.data.hasMore).toBe(true);
+    expect(body.data.nextCursor).toBe("2026-10-12");
+
+    const next = await (
+      await GET(request("?month=2026-10&limit=1&cursor=2026-10-12"))
+    ).json();
+    expect(datesOf(next)).toEqual(["2026-10-10"]);
+    expect(next.data.hasMore).toBe(false);
+  });
+
+  it("returns an empty page when the cursor sits before the month", async () => {
+    await seedMonthDays(3);
+
+    const body = await (
+      await GET(request("?month=2026-10&cursor=2026-10-01"))
+    ).json();
+
+    expect(body.data.days).toEqual([]);
+    expect(body.data.hasMore).toBe(false);
+    expect(body.data.nextCursor).toBeNull();
+    // Even an empty page reports the whole month's totals.
+    expect(body.data.count).toBe(3);
+    expect(body.data.totalFare).toBe(300);
+  });
+
+  it("does not let a cursor past the month spill into the next one", async () => {
+    await seedTrips([
+      {
+        id: "oct",
+        date: "2026-10-15",
+        fare: 100,
+        createdAt: "2026-10-15T09:00:00.000Z",
+      },
+      {
+        id: "nov",
+        date: "2026-11-05",
+        fare: 999,
+        createdAt: "2026-11-05T09:00:00.000Z",
+      },
+    ]);
+
+    const text = await (
+      await GET(request("?month=2026-10&cursor=2026-12-01"))
+    ).text();
+    const body = JSON.parse(text);
+
+    expect(datesOf(body)).toEqual(["2026-10-15"]);
+    expect(text).not.toContain("999");
+  });
+
+  it("reports the last page as complete", async () => {
+    await seedMonthDays(10);
+
+    const body = await (await GET(request("?month=2026-10"))).json();
+
+    expect(body.data.days).toHaveLength(10);
+    expect(body.data.hasMore).toBe(false);
+    expect(body.data.nextCursor).toBeNull();
+  });
+
+  it("rejects pagination without a month", async () => {
+    const withCursor = await GET(
+      request("?date=2026-10-20&cursor=2026-10-19"),
+    );
+    expect(withCursor.status).toBe(422);
+
+    const withLimit = await GET(request("?date=2026-10-20&limit=5"));
+    expect(withLimit.status).toBe(422);
+  });
+
+  it("rejects a malformed cursor or limit", async () => {
+    const badCursor = await GET(request("?month=2026-10&cursor=2026-10-99"));
+    expect(badCursor.status).toBe(422);
+
+    const zeroLimit = await GET(request("?month=2026-10&limit=0"));
+    expect(zeroLimit.status).toBe(422);
+
+    const hugeLimit = await GET(request("?month=2026-10&limit=999"));
+    expect(hugeLimit.status).toBe(422);
+
+    const textLimit = await GET(request("?month=2026-10&limit=abc"));
+    expect(textLimit.status).toBe(422);
+  });
+});
+
 describe("GET /api/trips?date= - unchanged behaviour", () => {
   it("still returns a single day", async () => {
     await seedTrips([

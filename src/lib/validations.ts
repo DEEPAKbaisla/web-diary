@@ -289,18 +289,50 @@ const monthSchema = z
   .regex(/^\d{4}-\d{2}$/, "Month YYYY-MM format me hona chahiye")
   .refine(isValidMonth, "Ye month sahi nahi hai");
 
+/** Days one page of the monthly report carries when no `limit` is sent. */
+export const MONTH_PAGE_SIZE = 10;
+
+/** Most days a single monthly-report page may ask for. */
+export const MONTH_PAGE_SIZE_MAX = 30;
+
+/** `?limit=` on the trips endpoint: whole days, 1 up to `MAX`. */
+const monthLimitSchema = z.coerce
+  .number()
+  .int("Limit poora number hona chahiye")
+  .min(1, "Limit 1 ya usse zyada hona chahiye")
+  .max(
+    MONTH_PAGE_SIZE_MAX,
+    `Limit ${MONTH_PAGE_SIZE_MAX} se zyada nahi ho sakta`,
+  );
+
 /**
  * The trips endpoint is filtered by exactly one period: a single `date` or a
  * whole `month`. Supplying both, or neither, is rejected.
+ *
+ * A month may additionally be paged with `cursor` (the date of the last day
+ * of the previous page) and `limit` (how many days one page carries). Both
+ * only mean something for a month, so sending them with a single date is
+ * rejected instead of silently ignored.
  */
 export const tripsQuerySchema = z
   .object({
     date: dateOnlySchema.optional(),
     month: monthSchema.optional(),
+    cursor: dateOnlySchema.optional(),
+    limit: monthLimitSchema.optional(),
   })
   .refine((value) => Boolean(value.date) !== Boolean(value.month), {
     message: "date ya month me se ek chahiye",
     path: ["date"],
+  })
+  .superRefine((value, ctx) => {
+    if (!value.month && (value.cursor !== undefined || value.limit !== undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cursor"],
+        message: "Cursor aur limit sirf month ke saath chalte hain",
+      });
+    }
   });
 
 export type TripCreateInput = z.infer<typeof tripCreateSchema>;

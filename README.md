@@ -231,7 +231,7 @@ What is covered:
 | Several phone numbers per trip (cap of five, de-duplication, one bad number rejects the list) | `tests/unit/validations.test.ts`, `tests/api/trips-id.test.ts` |
 | Unauthenticated API requests and direct page access | `tests/api/trips.test.ts`, `tests/e2e/auth.spec.ts` |
 | Date-wise retrieval, trip count and total fare, newest-first ordering | `tests/api/trips.test.ts`, `tests/e2e/trips.spec.ts` |
-| Monthly report: per-day grouping, total fare, total kharch and the bachat | `tests/api/trips-month.test.ts`, `tests/e2e/monthly.spec.ts` |
+| Monthly report: per-day grouping, total fare, total kharch, the bachat, and scroll-driven pagination (day pages with `cursor`/`limit`, full-month totals on every page) | `tests/api/trips-month.test.ts`, `tests/unit/validations.test.ts`, `tests/e2e/monthly.spec.ts` |
 | Ownership enforcement (another user's trips are never returned) | `tests/api/trips.test.ts` |
 | Login rate limiting → HTTP 429 | `tests/e2e/zz-rate-limit.spec.ts` |
 | Trip API rate limiting → HTTP 429 | `tests/api/trips.test.ts` |

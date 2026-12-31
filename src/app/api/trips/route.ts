@@ -7,6 +7,7 @@ import {
   tripsQuerySchema,
   monthStart,
   monthEndExclusive,
+  MONTH_PAGE_SIZE,
 } from "@/lib/validations";
 import {
   successResponse,
@@ -45,22 +46,62 @@ async function buildDayReport(userId: string, date: string) {
 }
 
 /**
- * Every trip recorded in one month, grouped by day.
+ * One page of a month's trips, grouped by day, plus the month's totals.
  *
  * The month is matched with a half-open range on the date-only column
  * (`>= first day` and `< first day of the next month`) at UTC midnight, so the
  * filter never drifts with the server's timezone.
+ *
+ * Days are served newest first, `limit` at a time, and `cursor` is the date
+ * of the last day of the previous page: the next page then holds only the
+ * days *before* it. A day is fetched whole — a page boundary can never cut a
+ * day in half — and the totals always cover the whole month, whichever page
+ * is being sent.
  */
-async function buildMonthlyReport(userId: string, month: string) {
-  const where = {
+async function buildMonthlyReport(
+  userId: string,
+  month: string,
+  cursor?: string,
+  limit = MONTH_PAGE_SIZE,
+) {
+  const range = { gte: monthStart(month), lt: monthEndExclusive(month) };
+  // The cursor only ever moves the upper bound *earlier*. A cursor outside
+  // the month must not widen it: one past the end still returns the month's
+  // first page, one before the start returns nothing.
+  const cursorAt = cursor ? parseDateOnly(cursor) : null;
+  const upperBound =
+    cursorAt && cursorAt.getTime() < range.lt.getTime() ? cursorAt : range.lt;
+  const pageWhere = {
     userId,
-    tripDate: { gte: monthStart(month), lt: monthEndExclusive(month) },
+    tripDate: { gte: range.gte, lt: upperBound },
   };
 
-  const trips = await prisma.trip.findMany({
-    where,
-    orderBy: [{ tripDate: "desc" }, { createdAt: "desc" }],
-  });
+  const [aggregate, dateRows] = await Promise.all([
+    prisma.trip.aggregate({
+      where: { userId, tripDate: range },
+      _count: true,
+      _sum: { fare: true, kharch: true },
+    }),
+    // One extra row tells us whether an older day exists beyond this page.
+    prisma.trip.groupBy({
+      by: ["tripDate"],
+      where: pageWhere,
+      orderBy: { tripDate: "desc" },
+      take: limit + 1,
+    }),
+  ]);
+
+  const hasMore = dateRows.length > limit;
+  const pageDates = (hasMore ? dateRows.slice(0, limit) : dateRows).map(
+    (row) => row.tripDate,
+  );
+
+  const trips = pageDates.length
+    ? await prisma.trip.findMany({
+        where: { userId, tripDate: { in: pageDates } },
+        orderBy: [{ tripDate: "desc" }, { createdAt: "desc" }],
+      })
+    : [];
 
   const grouped = new Map<string, ReturnType<typeof toTripDto>[]>();
   for (const trip of trips) {
@@ -82,10 +123,15 @@ async function buildMonthlyReport(userId: string, month: string) {
 
   return {
     period: month,
-    count: trips.length,
-    totalFare: trips.reduce((sum, trip) => sum + trip.fare, 0),
-    totalKharch: trips.reduce((sum, trip) => sum + trip.kharch, 0),
+    count: aggregate._count,
+    totalFare: aggregate._sum.fare ?? 0,
+    totalKharch: aggregate._sum.kharch ?? 0,
     days,
+    // The cursor is the oldest day just sent, so the next page continues
+    // exactly where this one stopped.
+    nextCursor:
+      hasMore && days.length > 0 ? days[days.length - 1].date : null,
+    hasMore,
   };
 }
 
@@ -99,6 +145,8 @@ export async function GET(request: Request) {
   const parsed = tripsQuerySchema.safeParse({
     date: url.searchParams.get("date") ?? undefined,
     month: url.searchParams.get("month") ?? undefined,
+    cursor: url.searchParams.get("cursor") ?? undefined,
+    limit: url.searchParams.get("limit") ?? undefined,
   });
   if (!parsed.success) {
     return validationError("Date ya month parameter sahi nahi hai.");
@@ -111,9 +159,16 @@ export async function GET(request: Request) {
   }
 
   try {
-    const { date, month } = parsed.data;
+    const { date, month, cursor, limit } = parsed.data;
     if (month) {
-      return successResponse(await buildMonthlyReport(session.user.id, month));
+      return successResponse(
+        await buildMonthlyReport(
+          session.user.id,
+          month,
+          cursor,
+          limit ?? MONTH_PAGE_SIZE,
+        ),
+      );
     }
     if (date) {
       return successResponse(await buildDayReport(session.user.id, date));
