@@ -35,7 +35,6 @@ export async function proxy(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
    requestHeaders.set("Content-Security-Policy", contentSecurityPolicy);
-
   const { pathname } = request.nextUrl;
   const needsAuth = pathname.startsWith("/trips");
   const isLoginRoute = pathname === "/login";
